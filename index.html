@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Dobutamine CRI 계산기</title>
+  <meta name="description" content="Dobutamine 연속주입 계산 · 조제 레시피 산출 (원액 250 mg/5 mL/앰플 = 50 mg/mL)" />
+  <style>
+    :root{ --blue:#1d4ed8; --lightblue:#dbeafe; --border:#e5e7eb; --bg:#f8fafc; --card:#fff; }
+    body{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif;margin:0;background:var(--bg);color:#0f172a;padding:12px}
+    h2{margin:0 0 12px;font-size:1.35rem;color:var(--blue);text-align:center}
+    h3{margin:0 0 8px;font-size:1.05rem;color:#111}
+    .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:12px;margin-bottom:12px;box-shadow:0 2px 6px rgba(0,0,0,.04)}
+    .row{display:flex;gap:12px;flex-wrap:wrap;align-items:stretch}
+    .ibox{border:2px solid var(--blue);border-radius:10px;padding:10px;background:#f9fafb;flex:1;display:flex;flex-direction:column;position:relative;min-width:120px;max-width:240px}
+    label{display:block;font-size:.85rem;color:var(--blue);margin-bottom:4px}
+    input[type=number]{width:100%;padding:8px;border:1px solid var(--border);border-radius:6px;font-size:0.95rem;box-sizing:border-box}
+    .dose-buttons{display:flex;gap:8px;flex-wrap:wrap}
+    .btn{border:1px solid var(--border);background:#fff;padding:6px 10px;border-radius:8px;cursor:pointer;font-size:0.95rem}
+    .btn.active{border-color:var(--blue);background:#eff6ff;color:#1e40af}
+    table{width:100%;border-collapse:collapse;font-size:.9rem}
+    th,td{padding:6px;border-bottom:1px solid var(--border);text-align:left}
+    td.bold{font-weight:700}
+    .right{text-align:right}
+    .total{background:#eff6ff;font-weight:700}
+    .seg{display:flex;gap:12px;flex-wrap:wrap}
+    .seg label{color:#111;margin:0;font-size:0.95rem}
+    .seg .chip{display:inline-flex;align-items:center;gap:6px;border:2px solid var(--border);padding:10px 14px;border-radius:999px;background:#fff;cursor:pointer;transition:all .2s;font-size:0.95rem}
+    .seg input{display:none}
+    .seg input:checked + span{background:var(--lightblue);color:#000;border-color:var(--blue);font-weight:700}
+    .hidden{display:none}
+    .bignum{font-size:1.2rem;padding:10px 30px;text-align:center;border-width:2px}
+    .unit-label{position:absolute;right:10px;top:50%;transform:translateY(-50%);font-size:0.9rem;color:#374151}
+
+    /* 모바일 최적화 */
+    @media (max-width: 600px){
+      .row{flex-direction:column}
+      .ibox{max-width:100%}
+    }
+  </style>
+</head>
+<body>
+  <h2>Dobutamine CRI 계산기</h2>
+
+  <div class="card">
+    <h3>⚙️ 기본 입력 <span style='font-size:0.85em'>(250 mg/5 mL/앰플 = 50 mg/mL)</span></h3>
+    <div class="row">
+      <div class="ibox"><label for="bw">체중 (kg)</label><input id="bw" type="number" step="0.1"></div>
+      <div class="ibox"><label for="flow">수액속도 (mL/hr)</label><input id="flow" type="number" step="0.1"></div>
+    </div>
+    <div class="ibox" style="margin-top:10px">
+      <label>용량 선택 (µg/kg/min)</label>
+      <div id="doseBtns" class="dose-buttons"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>🧪 조제 기준 선택</h3>
+    <div class="ibox" style="max-width:100%">
+      <div class="seg" id="modeSeg">
+        <label class="chip"><input type="radio" name="mode" value="time"><span> 총시간</span></label>
+        <label class="chip"><input type="radio" name="mode" value="volume"><span>총량</span></label>
+        <label class="chip"><input type="radio" name="mode" value="default" checked><span>100mL수액+Dobutamine add</span></label>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <div class="ibox mode-input mode-time hidden" style="max-width:200px">
+          <input id="hours" class="bignum" type="number" step="1" min="1" placeholder="12">
+          <span class="unit-label">hr</span>
+        </div>
+        <div class="ibox mode-input mode-volume hidden" style="max-width:200px">
+          <input id="volume" class="bignum" type="number" step="1" min="1" placeholder="60">
+          <span class="unit-label">mL</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>📊 조제 레시피</h3>
+    <table>
+      <tbody>
+        <tr><td>시간당 약물량</td><td class="right" id="needPerHr">-</td></tr>
+        <tr><td>총 조제량</td><td class="right" id="totalV">-</td></tr>
+        <tr><td class="bold">약물량 / 수액량</td><td class="right bold" id="mixPair">-</td></tr>
+      </tbody>
+      <tfoot>
+        <tr class="total"><td>앰플</td><td class="right" id="ampCount">-</td></tr>
+      </tfoot>
+    </table>
+  </div>
+
+  <script>
+    const STOCK_MG_ML = 50.0; // Dobutamine 농도
+    const AMPULE_ML = 5.0;    // 1앰플 5 mL
+    const DOSES = [2.5, 5, 10, 15]; // µg/kg/min
+
+    const $ = (q)=>document.querySelector(q);
+    const bw = $('#bw');
+    const flow = $('#flow');
+    const hours = $('#hours');
+    const volume = $('#volume');
+    const needPerHr = $('#needPerHr');
+    const totalV = $('#totalV');
+    const mixPair = $('#mixPair');
+    const ampCount = $('#ampCount');
+
+    const fmt = (x)=> (isFinite(x)? Number(x).toFixed(1) : '-');
+
+    let selectedDose = DOSES[0];
+    function renderDoseBtns(){
+      const wrap = $('#doseBtns');
+      wrap.innerHTML = '';
+      DOSES.forEach(d=>{
+        const b = document.createElement('button');
+        b.className = 'btn'+(d===selectedDose?' active':'');
+        b.textContent = d;
+        b.onclick = ()=>{ selectedDose=d; renderDoseBtns(); recalc(); };
+        wrap.appendChild(b);
+      });
+    }
+    renderDoseBtns();
+
+    let mode = 'default';
+    document.querySelectorAll('input[name="mode"]').forEach(r=>{
+      r.addEventListener('change', ()=>{ mode = r.value; updateModeUI(); recalc(); });
+    });
+
+    function updateModeUI(){
+      document.querySelectorAll('.mode-input').forEach(div=>div.classList.add('hidden'));
+      if(mode==='time'){
+        document.querySelector('.mode-time').classList.remove('hidden');
+      }else if(mode==='volume'){
+        document.querySelector('.mode-volume').classList.remove('hidden');
+      }
+    }
+
+    function recalc(){
+      const W = parseFloat(bw.value);
+      const F = parseFloat(flow.value);
+      const D = selectedDose;
+
+      if(!(W>0) || !(F>0)){
+        needPerHr.textContent = '-';
+        totalV.textContent = '-';
+        mixPair.textContent = '-';
+        ampCount.textContent = '-';
+        return;
+      }
+
+      // µg/kg/min → mg/hr
+      const ug_per_hr = D * W * 60;
+      const mg_per_hr = ug_per_hr / 1000.0;
+      needPerHr.textContent = `${fmt(ug_per_hr)} µg/hr (${fmt(mg_per_hr)} mg/hr)`;
+
+      let V;
+      let stock_mL;
+      if(mode==='time'){
+        const H = parseFloat(hours.value) || parseFloat(hours.placeholder);
+        V = (H>0) ? F * H : NaN;
+        const C_mg_mL = mg_per_hr / F;
+        stock_mL = (C_mg_mL * V) / STOCK_MG_ML;
+      } else if(mode==='volume'){
+        const Vin = parseFloat(volume.value) || parseFloat(volume.placeholder);
+        V = (Vin>0) ? Vin : NaN;
+        const C_mg_mL = mg_per_hr / F;
+        stock_mL = (C_mg_mL * V) / STOCK_MG_ML;
+      } else {
+        const diluent_mL = 100;
+        const C_mg_mL = mg_per_hr / F;
+        stock_mL = (C_mg_mL * diluent_mL) / STOCK_MG_ML;
+        V = stock_mL + diluent_mL;
+      }
+
+      if(!isFinite(V) || !isFinite(stock_mL)){
+        totalV.textContent = '-';
+        mixPair.textContent = '⚠️ 주입시간 또는 총부피를 입력하세요 (혹은 기본 100 mL 수액 기준).';
+        ampCount.textContent = '-';
+        return;
+      }
+
+      totalV.textContent = `${fmt(V)} mL`;
+      const dil_mL = V - stock_mL;
+      if(stock_mL > V || stock_mL < 0){
+        mixPair.textContent = '⚠️ 원액이 수액량을 초과합니다. 조건을 재설정하세요.';
+        ampCount.textContent = '-';
+        return;
+      }
+
+      mixPair.textContent = `약물 ${fmt(stock_mL)} mL + 수액 ${fmt(dil_mL)} mL`;
+      const ampExact = stock_mL / AMPULE_ML;
+      ampCount.textContent = `${fmt(ampExact)} 개 (=${fmt(stock_mL)} mL)`;
+    }
+
+    [bw,flow,hours,volume].forEach(el=>['input','change','keyup'].forEach(ev=>el.addEventListener(ev,recalc)));
+    recalc();
+  </script>
+</body>
+</html>
